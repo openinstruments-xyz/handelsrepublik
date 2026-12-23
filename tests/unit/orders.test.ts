@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, expect, it } from '../test-compat.js';
-import { MapperRequestError, TradeRepublicClient } from '../../src/index.js';
+import { classifyMapperOperation, MapperRequestError, TradeRepublicClient, type OrderCategory } from '../../src/index.js';
 import { decodeMapperProtobufRequest, encodeMapperProtobufDataEnvelope, encodeMapperProtobufTopicPayload } from '../../src/mapper-protobuf.js';
 import { FakeSocket } from '../fake-socket.js';
 import { TEST_DEVICE_INFO, preparedReplacement, mockFetch, mockFetchSequence, expectOrderCall, parseSubPayload, accountPairsPayload, jsonResponse, EventEmitterOnlySocket } from './test-helpers.js';
@@ -20,7 +20,10 @@ describe('orders namespace', () => {
       fetch: mockFetchSequence(calls, [
         jsonResponse([{ id: 'o1', instrumentId: 'US1', side: 'BUY', submittedAt: '2026-07-03T10:00:00.000Z', trades: [] }]),
         jsonResponse([{ id: 'o2', instrumentId: 'US2', side: 'SELL', executedAt: '2026-07-03T11:00:00.000Z' }]),
-        jsonResponse([{ id: 'o3', instrumentId: 'US3', side: 'BUY', submittedAt: '2026-07-03T12:00:00.000Z' }]),
+        jsonResponse([
+          { id: 'o3', groupId: 'split-order', instrumentId: 'US3', quantity: '2' },
+          { id: 'o4', groupId: 'split-order', instrumentId: 'US3', quantity: '0.5' },
+        ]),
       ]),
       websocketFactory: () => {
         const socket = new FakeSocket((payload, id) => {
@@ -33,9 +36,12 @@ describe('orders namespace', () => {
       },
     });
 
-    await expect(client.orders.open({ limit: 25 })).resolves.toEqual([expect.objectContaining({ id: 'o1', status: 'open' })]);
+    await expect(client.orders.open({ limit: 25 })).resolves.toEqual([expect.objectContaining({ id: 'o1', category: 'brokerage', status: 'open' })]);
     await expect(client.orders.closed({ cursor: '2' })).resolves.toEqual([expect.objectContaining({ id: 'o2', status: 'executed' })]);
-    await expect(client.orders.all({ sort: 'createdAt,asc', instrumentId: 'US3' })).resolves.toEqual([expect.objectContaining({ id: 'o3' })]);
+    await expect(client.orders.all({ sort: 'createdAt,asc', instrumentId: 'US3' })).resolves.toEqual([
+      expect.objectContaining({ id: 'o3', groupId: 'split-order', quantity: 2 }),
+      expect.objectContaining({ id: 'o4', groupId: 'split-order', quantity: 0.5 }),
+    ]);
 
     expect(sockets).toHaveLength(3);
     expectOrderCall(calls[0], {
@@ -410,7 +416,7 @@ describe('orders namespace', () => {
     assert.equal('amount' in feePayload.parameters, false);
   });
 
-  it('cancels an order through the current cancelOrder resource', async () => {
+  it('cancels a brokerage order by ID through cancelOrder', async () => {
     const sockets: FakeSocket[] = [];
     const client = TradeRepublicClient.create({
       websocketFactory: () => {
@@ -426,6 +432,60 @@ describe('orders namespace', () => {
     });
     await expect(client.orders.cancel('order-1')).resolves.toMatchObject({ orderId: 'order-1', status: 'succeeded', updates: [{ status: 'received' }, { status: 'succeeded' }] });
     expect(parseSubPayload(sockets[0]?.sent[1])).toEqual({ type: 'cancelOrder', orderId: 'order-1' });
+  });
+
+  for (const [category, resource] of [
+    ['mutualFunds', 'cancelMutualFundOrder'],
+    ['privateMarkets', 'cancelPrivateMarketsOrder'],
+  ] as const) {
+    it(`cancels a listed ${category} order through ${resource}`, async () => {
+      const payloads: Record<string, unknown>[] = [];
+      const client = TradeRepublicClient.create({
+        fetch: mockFetch([], [{ id: 'order-1', status: 'OPEN' }]),
+        rawSchemaValidation: 'throw',
+        websocketFactory: () => {
+          const socket = new FakeSocket((payload, id) => {
+            payloads.push(payload);
+            if (payload.type === resource) {
+              socket.emit('message', `${id} A ${JSON.stringify({ status: 'succeeded' })}`);
+            }
+          });
+          return socket;
+        },
+      });
+      const [order] = await client.orders[category]();
+      assert.ok(order);
+      expect(order).toMatchObject({ id: 'order-1', category });
+      await expect(client.orders.cancel(order, { timeoutMs: 100 })).resolves.toMatchObject({
+        orderId: 'order-1', status: 'succeeded', updates: [{ status: 'succeeded' }],
+      });
+      expect(payloads).toEqual([{ type: resource, orderId: 'order-1' }]);
+    });
+
+    it(`does not replay ${resource} after losing its connection`, async () => {
+      const payloads: Record<string, unknown>[] = [];
+      const client = TradeRepublicClient.create({
+        websocketFactory: () => {
+          const socket = new FakeSocket((payload) => {
+            payloads.push(payload);
+            socket.close();
+          });
+          return socket;
+        },
+      });
+      expect(classifyMapperOperation({ type: resource })).toBe('mutation');
+      await expect(client.orders.cancel({ id: 'order-1', category }, { timeoutMs: 100 })).resolves.toMatchObject({
+        orderId: 'order-1', status: 'outcomeUnknown',
+      });
+      expect(payloads).toEqual([{ type: resource, orderId: 'order-1' }]);
+    });
+  }
+
+  it('rejects unknown order categories before sending a cancellation', async () => {
+    const client = TradeRepublicClient.create({
+      websocketFactory: () => { throw new Error('Unexpected connection'); },
+    });
+    await assert.rejects(client.orders.cancel({ id: 'order-1', category: 'unknown' as OrderCategory }), /Unsupported order category/);
   });
 
   it('replaces an order through the captured cancel-then-create sequence', async () => {

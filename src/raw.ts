@@ -14,6 +14,7 @@ import {
 } from './mapper-protobuf.js';
 import type { HttpClient } from './http.js';
 import type {
+  OrderCategory,
   RawRequest,
   Session,
   WebSocketDisconnectEvent,
@@ -176,8 +177,14 @@ export class RawApi {
   }
 }
 
+export const orderCancellationResources = {
+  brokerage: 'cancelOrder',
+  mutualFunds: 'cancelMutualFundOrder',
+  privateMarkets: 'cancelPrivateMarketsOrder',
+} as const satisfies Record<OrderCategory, string>;
+
 const MAPPER_MUTATION_RESOURCES = new Set([
-  'cancelOrder',
+  ...Object.values(orderCancellationResources),
   'cancelPriceAlarm',
   'createPriceAlarm',
   'simpleCreateOrder',

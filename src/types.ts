@@ -217,8 +217,12 @@ export interface Derivative extends AssetDetail {
   productType?: string | undefined;
 }
 
+export type OrderCategory = 'brokerage' | 'mutualFunds' | 'privateMarkets';
+
 export interface Order {
   id: string;
+  category: OrderCategory;
+  groupId?: string | undefined;
   status?: string | undefined;
   isin?: string | undefined;
   instrumentId?: string | undefined;
@@ -510,6 +514,12 @@ export interface PortfolioPosition {
 export interface Portfolio {
   positions: PortfolioPosition[];
   raw: unknown;
+}
+
+export interface PortfolioStatus {
+  hasInvested: boolean;
+  firstCashReceived: boolean;
+  firstPortfolioUsage: boolean;
 }
 
 export interface CashSummary {

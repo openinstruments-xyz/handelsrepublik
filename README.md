@@ -1036,7 +1036,14 @@ retry from an arbitrary exception. High-level sent transport failures are
 normally returned as `outcomeUnknown` together with the order's
 `clientProcessId`, observed updates, reason, and connection-loss context.
 
-Cancellation follows the same delivery-aware contract:
+The SDK lists each broker order separately, including split fractional orders.
+`groupId` identifies related orders when the broker includes it. Each order
+keeps its own `id` for reconciliation and cancellation.
+
+Cancellation follows the same delivery-aware contract. Pass a brokerage order
+ID or an order returned by an SDK list method. Orders from `orders.mutualFunds()`
+and `orders.privateMarkets()` carry their category and use their dedicated
+cancellation resource:
 
 ```ts
 const cancellation = await tr.orders.cancel('broker-order-id');
@@ -1046,7 +1053,10 @@ if (cancellation.status === 'outcomeUnknown') {
 }
 ```
 
-Order replacement uses only the mutation sequence observed in `flows(14)`:
+For a known category and ID, pass `{ id, category: 'mutualFunds' }` or
+`{ id, category: 'privateMarkets' }`.
+
+Brokerage order replacement uses the mutation sequence observed in `flows(14)`:
 `cancelOrder`, followed by `simpleCreateOrder` after a definitive successful
 cancellation. It does not send the unobserved legacy `changeOrder` resource and
 is therefore explicitly non-atomic.
@@ -1168,7 +1178,7 @@ does not yet have a first-class SDK method.
 | `tr.account` | Current account, web session, settings, personal details, relationships, and cards. |
 | `tr.assets` | Search, list, and load stocks, ETFs, funds, crypto, bonds, and other instruments. |
 | `tr.derivatives` | Search derivatives, list knockout, warrant, and factor products for an underlying, and load details. |
-| `tr.portfolio` | Portfolio, cash, mark-to-market value, savings plans, private-market positions, and chart data. |
+| `tr.portfolio` | Portfolio, cash, activity status, mark-to-market value, savings plans, private-market positions, and chart data. |
 | `tr.orders` | List and filter regular, executed, mutual-fund, and private-market orders; preview, prepare, submit, cancel, replace, and stream updates. |
 | `tr.trading` | Order prices, available size, destinations and home venues, execution snapshots, daily PnL, live tape, and aggregate trade history. |
 | `tr.market` | Quotes, candles and paged downloads, live feeds, market-data plans and entitlements, L2 venue discovery, and L2 order books. |
@@ -1184,6 +1194,10 @@ does not yet have a first-class SDK method.
 
 Methods that need a securities account number resolve it from the active session
 or account profile unless the method accepts and receives an explicit value.
+
+`tr.portfolio.status()` reads the activity flags `hasInvested`,
+`firstCashReceived`, and `firstPortfolioUsage` for the securities account.
+For a monetary valuation, use `tr.portfolio.markToMarketValue()`.
 
 The domain namespaces are the primary interface: they validate inputs and
 normalize results where the SDK has a stable model. `tr.web` retains named

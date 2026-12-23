@@ -1,7 +1,8 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { boot, messageDesc } from '@bufbuild/protobuf/codegenv2';
+import type { PortfolioStatus } from './types.js';
 
-export type MapperProtobufTopic = 'L2' | 'orderUpdates' | 'priceAlarmNotifications';
+export type MapperProtobufTopic = 'L2' | 'orderUpdates' | 'priceAlarmNotifications' | 'portfolioStatusV2';
 
 export interface MapperProtobufRequestOptions {
   accountNumber?: string | undefined;
@@ -118,14 +119,22 @@ const file = boot({
       field('bid', 4, 11, '.handelsrepublik.mapper.PriceLevel', 3),
       field('timestamp', 5, 3),
     ]),
+    message('PortfolioStatusV2', [
+      field('earliest_invested_at', 1, 11, '.handelsrepublik.mapper.Timestamp'),
+      field('earliest_cash_received_at', 2, 11, '.handelsrepublik.mapper.Timestamp'),
+      field('earliest_portfolio_usage_at', 3, 11, '.handelsrepublik.mapper.Timestamp'),
+    ]),
   ],
 } as never);
 
 const RequestSchema = messageDesc(file, 2);
 const ResponseSchema = messageDesc(file, 5);
-const OrderTradeSchema = messageDesc(file, 11);
-const PriceAlarmNotificationSchema = messageDesc(file, 14);
-const InstrumentOrderBookSchema = messageDesc(file, 18);
+const topicPayloads = {
+  L2: { schema: messageDesc(file, 18), normalize: normalizeInstrumentOrderBook },
+  orderUpdates: { schema: messageDesc(file, 11), normalize: normalizeOrderTrade },
+  priceAlarmNotifications: { schema: messageDesc(file, 14), normalize: normalizePriceAlarmNotification },
+  portfolioStatusV2: { schema: messageDesc(file, 19), normalize: normalizePortfolioStatus },
+};
 
 export function mapperProtobufCodec(
   topic: MapperProtobufTopic,
@@ -142,9 +151,8 @@ export function mapperProtobufCodec(
       return toBinary(RequestSchema, create(RequestSchema, { sub } as never));
     },
     decode(payload) {
-      if (topic === 'L2') return normalizeInstrumentOrderBook(fromBinary(InstrumentOrderBookSchema, payload));
-      if (topic === 'orderUpdates') return normalizeOrderTrade(fromBinary(OrderTradeSchema, payload));
-      return normalizePriceAlarmNotification(fromBinary(PriceAlarmNotificationSchema, payload));
+      const { schema, normalize } = topicPayloads[topic];
+      return normalize(fromBinary(schema, payload));
     },
   };
 }
@@ -180,11 +188,7 @@ export function decodeMapperProtobufRequest(bytes: Uint8Array): MapperProtobufRe
 }
 
 export function encodeMapperProtobufTopicPayload(topic: MapperProtobufTopic, value: unknown): Uint8Array {
-  const schema = topic === 'L2'
-    ? InstrumentOrderBookSchema
-    : topic === 'orderUpdates'
-      ? OrderTradeSchema
-      : PriceAlarmNotificationSchema;
+  const { schema } = topicPayloads[topic];
   return toBinary(schema, create(schema, value as never));
 }
 
@@ -200,6 +204,15 @@ export function encodeMapperProtobufStatusEnvelope(subscriptionId: number, code:
     subId: subscriptionId,
     status: { code, message },
   } as never));
+}
+
+function normalizePortfolioStatus(value: unknown): PortfolioStatus {
+  const status = record(value);
+  return {
+    hasInvested: status.earliestInvestedAt != null,
+    firstCashReceived: status.earliestCashReceivedAt != null,
+    firstPortfolioUsage: status.earliestPortfolioUsageAt != null,
+  };
 }
 
 function normalizeInstrumentOrderBook(value: unknown): Record<string, unknown> {

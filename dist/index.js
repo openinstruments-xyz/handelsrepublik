@@ -190,9 +190,10 @@ function normalizeDerivative(value) {
     productType: optionalString(record2.productType, record2.derivativeType, record2.type)
   };
 }
-function normalizeOrder(value) {
+function normalizeOrder(value, category) {
   const record2 = asRecord(value);
   const instrument = asRecord(record2.instrument);
+  const groupId = optionalString(record2.groupId);
   const amount = moneyAmount(record2.amount) ?? moneyAmount(record2.cashQuantity) ?? optionalNumber(record2.amount, asRecord(record2.amount).value, asRecord(record2.cashQuantity).amount);
   const currency = moneyCurrency(record2.amount) ?? moneyCurrency(record2.cashQuantity) ?? optionalString(record2.currency, record2.currencyId, asRecord(record2.amount).currency, asRecord(record2.cashQuantity).currency);
   const executedAt = optionalString(record2.executedAt);
@@ -204,6 +205,8 @@ function normalizeOrder(value) {
   const executionPrice = optionalNumber(record2.executionPrice, record2.executedPrice, record2.averageExecutionPrice, record2.averagePrice) ?? weightedExecutionPrice(executions);
   return {
     id: stringValue(record2.id, record2.orderId),
+    category,
+    ...groupId !== void 0 ? { groupId } : {},
     status: optionalString(record2.status, record2.state) ?? inferOrderStatus(record2),
     isin: optionalString(record2.isin, record2.instrumentId, instrument.isin, instrument.instrumentId),
     instrumentId: optionalString(record2.instrumentId, record2.isin, instrument.instrumentId, instrument.isin),
@@ -2171,11 +2174,16 @@ var schemaRegistry = [
   entry("orders.orderUpdates", "Order update stream", "websocket", "read", "orderUpdates", orderTradeSchema, { live: { sample: "stream" } }),
   entry("orders.fees", "Order fee preview", "websocket", "read", "orderFeesV2", jsonValue),
   entry("orders.submit", "Submit brokerage order", "websocket", "highRiskMutation", "simpleCreateOrder", orderMutationResponseSchema, { variants: orderMutationVariants }),
-  entry("orders.cancel", "Cancel brokerage order", "websocket", "highRiskMutation", "cancelOrder", orderMutationResponseSchema, { variants: orderMutationVariants }),
+  entry("orders.cancel", "Cancel an order by product category", "websocket", "highRiskMutation", "cancelOrder / cancelMutualFundOrder / cancelPrivateMarketsOrder", orderMutationResponseSchema, { variants: orderMutationVariants }),
   entry("orders.replace", "Replace brokerage order", "websocket", "highRiskMutation", "cancelOrder -> simpleCreateOrder (non-atomic)", jsonValue, { variants: orderReplacementVariants }),
   entry("portfolio.current", "Portfolio positions", "websocket", "read", "compactPortfolioByTypeV2", z.union([jsonRecord, normalizedArrayWrappers])),
   entry("portfolio.cash", "Available cash", "websocket", "read", "availableCash", z.array(availableCashItemSchema)),
-  entry("portfolio.markToMarketValue", "Portfolio status", "websocket", "read", "portfolioStatus", jsonValue),
+  entry("portfolio.markToMarketValue", "Portfolio mark-to-market value", "websocket", "read", "portfolioStatus", jsonValue),
+  entry("portfolio.status", "Portfolio activity status", "websocket", "read", "portfolioStatusV2", z.object({
+    hasInvested: z.boolean(),
+    firstCashReceived: z.boolean(),
+    firstPortfolioUsage: z.boolean()
+  })),
   entry("portfolio.savingsPlans", "Savings plans", "websocket", "read", "savingsPlans", normalizedArrayWrappers),
   entry("portfolio.privateMarketsPositions", "Private markets positions", "websocket", "read", "privateMarketsPositions", jsonValue),
   entry("portfolio.portfolioChart", "Portfolio chart", "rest", "read", "GET /api-gateway/portfolio-chart/v2/chart", jsonValue),
@@ -2940,14 +2948,22 @@ var file = boot({
       field("ask", 3, 11, ".handelsrepublik.mapper.PriceLevel", 3),
       field("bid", 4, 11, ".handelsrepublik.mapper.PriceLevel", 3),
       field("timestamp", 5, 3)
+    ]),
+    message("PortfolioStatusV2", [
+      field("earliest_invested_at", 1, 11, ".handelsrepublik.mapper.Timestamp"),
+      field("earliest_cash_received_at", 2, 11, ".handelsrepublik.mapper.Timestamp"),
+      field("earliest_portfolio_usage_at", 3, 11, ".handelsrepublik.mapper.Timestamp")
     ])
   ]
 });
 var RequestSchema = messageDesc(file, 2);
 var ResponseSchema = messageDesc(file, 5);
-var OrderTradeSchema = messageDesc(file, 11);
-var PriceAlarmNotificationSchema = messageDesc(file, 14);
-var InstrumentOrderBookSchema = messageDesc(file, 18);
+var topicPayloads = {
+  L2: { schema: messageDesc(file, 18), normalize: normalizeInstrumentOrderBook },
+  orderUpdates: { schema: messageDesc(file, 11), normalize: normalizeOrderTrade },
+  priceAlarmNotifications: { schema: messageDesc(file, 14), normalize: normalizePriceAlarmNotification },
+  portfolioStatusV2: { schema: messageDesc(file, 19), normalize: normalizePortfolioStatus }
+};
 function mapperProtobufCodec(topic, request = {}) {
   return {
     encode(subscriptionId) {
@@ -2960,9 +2976,8 @@ function mapperProtobufCodec(topic, request = {}) {
       return toBinary(RequestSchema, create(RequestSchema, { sub }));
     },
     decode(payload) {
-      if (topic === "L2") return normalizeInstrumentOrderBook(fromBinary(InstrumentOrderBookSchema, payload));
-      if (topic === "orderUpdates") return normalizeOrderTrade(fromBinary(OrderTradeSchema, payload));
-      return normalizePriceAlarmNotification(fromBinary(PriceAlarmNotificationSchema, payload));
+      const { schema, normalize } = topicPayloads[topic];
+      return normalize(fromBinary(schema, payload));
     }
   };
 }
@@ -2979,6 +2994,14 @@ function decodeMapperProtobufEnvelope(bytes) {
     };
   }
   return { subscriptionId };
+}
+function normalizePortfolioStatus(value) {
+  const status = record(value);
+  return {
+    hasInvested: status.earliestInvestedAt != null,
+    firstCashReceived: status.earliestCashReceivedAt != null,
+    firstPortfolioUsage: status.earliestPortfolioUsageAt != null
+  };
 }
 function normalizeInstrumentOrderBook(value) {
   const source = record(value);
@@ -3839,8 +3862,13 @@ var RawApi = class {
     });
   }
 };
+var orderCancellationResources = {
+  brokerage: "cancelOrder",
+  mutualFunds: "cancelMutualFundOrder",
+  privateMarkets: "cancelPrivateMarketsOrder"
+};
 var MAPPER_MUTATION_RESOURCES = /* @__PURE__ */ new Set([
-  "cancelOrder",
+  ...Object.values(orderCancellationResources),
   "cancelPriceAlarm",
   "createPriceAlarm",
   "simpleCreateOrder"
@@ -4227,7 +4255,7 @@ var OrdersApi = class {
     return orders.filter(isExecutedOrder);
   }
   async all(options = {}) {
-    return arrayPayload(await this.rawAll(options)).map(normalizeOrder);
+    return arrayPayload(await this.rawAll(options)).map((order) => normalizeOrder(order, "brokerage"));
   }
   async rawAll(options = {}) {
     const { filters, secAccNo: providedSecAccNo, ...rest2 } = options;
@@ -4244,7 +4272,7 @@ var OrdersApi = class {
     }));
   }
   async mutualFunds(options = {}) {
-    return arrayPayload(await this.rawMutualFunds(options)).map(normalizeOrder);
+    return arrayPayload(await this.rawMutualFunds(options)).map((order) => normalizeOrder(order, "mutualFunds"));
   }
   async rawMutualFunds(options = {}) {
     const { filters, ...rest2 } = options;
@@ -4258,7 +4286,7 @@ var OrdersApi = class {
     }));
   }
   async privateMarkets(options = {}) {
-    return arrayPayload(await this.rawPrivateMarkets(options)).map(normalizeOrder);
+    return arrayPayload(await this.rawPrivateMarkets(options)).map((order) => normalizeOrder(order, "privateMarkets"));
   }
   async rawPrivateMarkets(options = {}) {
     const { filters, ...rest2 } = options;
@@ -4385,13 +4413,15 @@ var OrdersApi = class {
       subscription.close();
     }
   }
-  async cancel(orderId, options = {}) {
-    const id = requiredString(orderId, "orderId");
+  async cancel(order, options = {}) {
+    const id = requiredString(typeof order === "string" ? order : order.id, "orderId");
+    const category = typeof order === "string" ? "brokerage" : order.category;
+    if (!Object.hasOwn(orderCancellationResources, category)) {
+      throw new TradeRepublicProtocolError(`Unsupported order category: ${category}`);
+    }
+    const type = orderCancellationResources[category];
     const timeoutMs = options.timeoutMs ?? 15e3;
-    const subscription = this.raw.subscribeResource(
-      { type: "cancelOrder", orderId: id },
-      { operation: "mutation" }
-    );
+    const subscription = this.raw.subscribeResource({ type, orderId: id });
     const iterator = subscription[Symbol.asyncIterator]();
     const updates = [];
     const deadline = Date.now() + timeoutMs;
@@ -4401,7 +4431,7 @@ var OrdersApi = class {
         const result = await nextOrderUpdate(iterator, remaining);
         if (result.done || "timedOut" in result && result.timedOut) break;
         const raw = this.validateRaw("orders.cancel", result.value);
-        throwResourceErrors(raw, "cancelOrder");
+        throwResourceErrors(raw, type);
         const update = normalizeOrderMutationUpdate(raw);
         updates.push(update);
         const { status } = update;
@@ -4417,7 +4447,7 @@ var OrdersApi = class {
           };
         }
       }
-      throw mapperTimeoutError("cancelOrder", subscription.deliveryState);
+      throw mapperTimeoutError(type, subscription.deliveryState);
     } catch (error) {
       if (!(error instanceof MapperRequestError) || error.deliveryState !== "sent") throw error;
       return {
@@ -4755,14 +4785,21 @@ var PortfolioApi = class {
   validateRaw;
   async current(options = {}) {
     const secAccNo = await this.resolveSecuritiesAccountNumber();
-    const raw = await validated(this.validateRaw, "portfolio.current", this.raw.query({ type: "compactPortfolioByTypeV2", secAccNo }, pickTimeoutOptions(options)));
-    return normalizePortfolio(raw);
+    return this.positionsForAccount(secAccNo, options);
   }
   async cash() {
     return normalizeCash(await validated(this.validateRaw, "portfolio.cash", this.raw.query({ type: "availableCash" })));
   }
   async markToMarketValue() {
     return normalizeCash(await validated(this.validateRaw, "portfolio.markToMarketValue", this.raw.query({ type: "portfolioStatus" })));
+  }
+  async status(secAccNo, options = {}) {
+    const accountNumber = secAccNo === void 0 ? await this.resolveSecuritiesAccountNumber() : requiredString(secAccNo, "secAccNo");
+    return validated(this.validateRaw, "portfolio.status", this.raw.queryProtobufResource(
+      "portfolioStatusV2",
+      { accountNumber },
+      pickTimeoutOptions(options)
+    ));
   }
   async savingsPlans(secAccNo) {
     return arrayPayload(await this.rawSavingsPlans(secAccNo)).map(normalizeSavingsPlan);
