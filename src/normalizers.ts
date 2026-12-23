@@ -24,6 +24,7 @@ import type {
   MarketSubscriptionTerm,
   MarketSubscriptionTier,
   Order,
+  OrderCategory,
   OrderDestination,
   OrderPriceOptions,
   OrderPriceQuote,
@@ -206,9 +207,10 @@ export function normalizeDerivative(value: unknown): Derivative {
   };
 }
 
-export function normalizeOrder(value: unknown): Order {
+export function normalizeOrder(value: unknown, category: OrderCategory): Order {
   const record = asRecord(value);
   const instrument = asRecord(record.instrument);
+  const groupId = optionalString(record.groupId);
   const amount = moneyAmount(record.amount)
     ?? moneyAmount(record.cashQuantity)
     ?? optionalNumber(record.amount, asRecord(record.amount).value, asRecord(record.cashQuantity).amount);
@@ -226,6 +228,8 @@ export function normalizeOrder(value: unknown): Order {
     ?? weightedExecutionPrice(executions);
   return {
     id: stringValue(record.id, record.orderId),
+    category,
+    ...(groupId !== undefined ? { groupId } : {}),
     status: optionalString(record.status, record.state) ?? inferOrderStatus(record),
     isin: optionalString(record.isin, record.instrumentId, instrument.isin, instrument.instrumentId),
     instrumentId: optionalString(record.instrumentId, record.isin, instrument.instrumentId, instrument.isin),

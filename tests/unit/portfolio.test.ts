@@ -1,5 +1,7 @@
 import { describe, expect, it } from '../test-compat.js';
+import assert from 'node:assert/strict';
 import { TradeRepublicClient } from '../../src/index.js';
+import { decodeMapperProtobufRequest, encodeMapperProtobufDataEnvelope, encodeMapperProtobufStatusEnvelope } from '../../src/mapper-protobuf.js';
 import { FakeSocket } from '../fake-socket.js';
 import { TEST_DEVICE_INFO, mockFetch, parseSubPayload, accountPairsPayload } from './test-helpers.js';
 
@@ -134,6 +136,90 @@ describe('portfolio namespace', () => {
     expect(chartUrl.searchParams.get('currency')).toBe('EUR');
     expect(parseSubPayload(sockets[1]?.sent[1])).toEqual({ type: 'savingsPlans', secAccNo: '0000000001' });
     expect(parseSubPayload(sockets[3]?.sent[1])).toEqual({ type: 'privateMarketsPositions', secAccNo: '0000000001' });
+  });
+
+  it('reads Portfolio Status V2 for an explicit securities account', async () => {
+    const requests: ReturnType<typeof decodeMapperProtobufRequest>[] = [];
+    const client = TradeRepublicClient.create({
+      rawSchemaValidation: 'throw',
+      websocketFactory: () => {
+        const socket = new FakeSocket(undefined, (binary) => {
+          const request = decodeMapperProtobufRequest(binary);
+          requests.push(request);
+          // Fields 1 and 3 contain timestamps. An empty timestamp still signals presence.
+          const payload = Uint8Array.of(0x0a, 0x00, 0x1a, 0x02, 0x08, 0x01);
+          socket.emit('message', encodeMapperProtobufDataEnvelope(request.subscriptionId, payload));
+        });
+        return socket;
+      },
+    });
+
+    await expect(client.portfolio.status('0000000042')).resolves.toEqual({
+      hasInvested: true, firstCashReceived: false, firstPortfolioUsage: true,
+    });
+    expect(requests).toEqual([{ subscriptionId: 1, topic: 'portfolioStatusV2', accountNumber: '0000000042' }]);
+  });
+
+  it('resolves the securities account and tracks cash receipt separately', async () => {
+    const client = TradeRepublicClient.create({
+      rawSchemaValidation: 'throw',
+      websocketFactory: () => {
+        const socket = new FakeSocket((payload, id) => {
+          if (payload.type === 'accountPairs') {
+            socket.emit('message', `${id} A ${JSON.stringify(accountPairsPayload())}`);
+          }
+        }, (binary) => {
+          const request = decodeMapperProtobufRequest(binary);
+          expect(request.accountNumber).toBe('0000000001');
+          socket.emit('message', encodeMapperProtobufDataEnvelope(request.subscriptionId, Uint8Array.of(0x12, 0x00)));
+        });
+        return socket;
+      },
+    });
+
+    await expect(client.portfolio.status()).resolves.toEqual({
+      hasInvested: false, firstCashReceived: true, firstPortfolioUsage: false,
+    });
+  });
+
+  it('reports V2 resource errors without querying a different resource', async () => {
+    const client = TradeRepublicClient.create({
+      websocketFactory: () => {
+        const socket = new FakeSocket(() => assert.fail('Unexpected JSON subscription'), (binary) => {
+          const request = decodeMapperProtobufRequest(binary);
+          expect(request.topic).toBe('portfolioStatusV2');
+          socket.emit('message', encodeMapperProtobufStatusEnvelope(request.subscriptionId, 12, 'Unsupported topic'));
+        });
+        return socket;
+      },
+    });
+
+    await assert.rejects(client.portfolio.status('0000000042', { timeoutMs: 100 }), /Unsupported topic/);
+  });
+
+  it('preserves a legacy portfolio status response without monetary fields', async () => {
+    const status = {
+      status: 'ACTIVE',
+      hasInvested: true,
+      firstCashReceived: true,
+      firstPortfolioUsage: true,
+    };
+    const client = TradeRepublicClient.create({
+      rawSchemaValidation: 'throw',
+      websocketFactory: () => {
+        const socket = new FakeSocket((payload, id) => {
+          expect(payload.type).toBe('portfolioStatus');
+          socket.emit('message', `${id} portfolioStatus ${JSON.stringify(status)}`);
+        });
+        return socket;
+      },
+    });
+
+    await expect(client.portfolio.markToMarketValue()).resolves.toEqual({
+      amount: undefined,
+      currency: undefined,
+      raw: status,
+    });
   });
 
   it('normalizes portfolio convenience queries and resolves explicit positions', async () => {

@@ -529,11 +529,20 @@ export const schemaRegistry = [
   entry('orders.orderUpdates', 'Order update stream', 'websocket', 'read', 'orderUpdates', orderTradeSchema, { live: { sample: 'stream' } }),
   entry('orders.fees', 'Order fee preview', 'websocket', 'read', 'orderFeesV2', jsonValue),
   entry('orders.submit', 'Submit brokerage order', 'websocket', 'highRiskMutation', 'simpleCreateOrder', orderMutationResponseSchema, { variants: orderMutationVariants }),
-  entry('orders.cancel', 'Cancel brokerage order', 'websocket', 'highRiskMutation', 'cancelOrder', orderMutationResponseSchema, { variants: orderMutationVariants }),
+  entry('orders.cancel', 'Cancel an order by product category', 'websocket', 'highRiskMutation', 'cancelOrder / cancelMutualFundOrder / cancelPrivateMarketsOrder', orderMutationResponseSchema, { variants: orderMutationVariants }),
   entry('orders.replace', 'Replace brokerage order', 'websocket', 'highRiskMutation', 'cancelOrder -> simpleCreateOrder (non-atomic)', jsonValue, { variants: orderReplacementVariants }),
   entry('portfolio.current', 'Portfolio positions', 'websocket', 'read', 'compactPortfolioByTypeV2', z.union([jsonRecord, normalizedArrayWrappers])),
   entry('portfolio.cash', 'Available cash', 'websocket', 'read', 'availableCash', z.array(availableCashItemSchema)),
-  entry('portfolio.markToMarketValue', 'Portfolio status', 'websocket', 'read', 'portfolioStatus', jsonValue),
+  entry('portfolio.markToMarketValue', 'Legacy portfolio status', 'websocket', 'read', 'portfolioStatus', jsonValue, {
+    variants: ['observed live: status and activity flags without monetary fields', 'SDK result: optional amount and currency, original response in raw'],
+  }),
+  entry('portfolio.status', 'Portfolio activity status', 'websocket', 'read', 'portfolioStatusV2', z.object({
+    hasInvested: z.boolean(),
+    firstCashReceived: z.boolean(),
+    firstPortfolioUsage: z.boolean(),
+  }), {
+    variants: ['decoded protobuf mapped to three required booleans: hasInvested, firstCashReceived, firstPortfolioUsage'],
+  }),
   entry('portfolio.savingsPlans', 'Savings plans', 'websocket', 'read', 'savingsPlans', normalizedArrayWrappers),
   entry('portfolio.privateMarketsPositions', 'Private markets positions', 'websocket', 'read', 'privateMarketsPositions', jsonValue),
   entry('portfolio.portfolioChart', 'Portfolio chart', 'rest', 'read', 'GET /api-gateway/portfolio-chart/v2/chart', jsonValue),
@@ -624,7 +633,7 @@ export function schemaCatalogMarkdown(): string {
   const lines = [
     '# Trade Republic API Schemas',
     '',
-    'Generated from `src/schemas/registry.ts`. These schemas validate raw Trade Republic responses before SDK normalization.',
+    'Generated from `src/schemas/registry.ts`. Entries describe responses at the SDK validation point. Protobuf entries may already have been decoded and mapped to SDK fields.',
     '',
     '| Name | Risk | Transport | Request | Variants |',
     '| --- | --- | --- | --- | --- |',

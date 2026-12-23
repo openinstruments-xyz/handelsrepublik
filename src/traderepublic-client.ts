@@ -47,7 +47,7 @@ import {
   normalizeTimelineDetail,
   normalizeTimelineItem,
 } from './normalizers.js';
-import { defaultWebSocketFactory, RawApi, type RawQueryOptions, type RawSubscriptionOptions } from './raw.js';
+import { defaultWebSocketFactory, orderCancellationResources, RawApi, type RawQueryOptions, type RawSubscriptionOptions } from './raw.js';
 import { ResourceClient, toSubscription, type Subscription } from './resource.js';
 import { validateRawResponse } from './schemas/registry.js';
 import {
@@ -105,6 +105,7 @@ import type {
   OrdersListOptions,
   Portfolio,
   PortfolioChart,
+  PortfolioStatus,
   PrivateMarketsOrdersOptions,
   PriceAlarm,
   PriceAlarmCancellation,
@@ -567,7 +568,7 @@ export class OrdersApi {
   }
 
   async all(options: OrdersListOptions = {}): Promise<Order[]> {
-    return arrayPayload(await this.rawAll(options)).map(normalizeOrder);
+    return arrayPayload(await this.rawAll(options)).map((order) => normalizeOrder(order, 'brokerage'));
   }
 
   async rawAll(options: OrdersListOptions = {}): Promise<unknown> {
@@ -586,7 +587,7 @@ export class OrdersApi {
   }
 
   async mutualFunds(options: MutualFundOrdersOptions = {}): Promise<Order[]> {
-    return arrayPayload(await this.rawMutualFunds(options)).map(normalizeOrder);
+    return arrayPayload(await this.rawMutualFunds(options)).map((order) => normalizeOrder(order, 'mutualFunds'));
   }
 
   async rawMutualFunds(options: MutualFundOrdersOptions = {}): Promise<unknown> {
@@ -602,7 +603,7 @@ export class OrdersApi {
   }
 
   async privateMarkets(options: PrivateMarketsOrdersOptions = {}): Promise<Order[]> {
-    return arrayPayload(await this.rawPrivateMarkets(options)).map(normalizeOrder);
+    return arrayPayload(await this.rawPrivateMarkets(options)).map((order) => normalizeOrder(order, 'privateMarkets'));
   }
 
   async rawPrivateMarkets(options: PrivateMarketsOrdersOptions = {}): Promise<unknown> {
@@ -748,13 +749,15 @@ export class OrdersApi {
     }
   }
 
-  async cancel(orderId: string, options: { timeoutMs?: number } = {}): Promise<OrderCancellation> {
-    const id = requiredString(orderId, 'orderId');
+  async cancel(order: string | Pick<Order, 'id' | 'category'>, options: { timeoutMs?: number } = {}): Promise<OrderCancellation> {
+    const id = requiredString(typeof order === 'string' ? order : order.id, 'orderId');
+    const category = typeof order === 'string' ? 'brokerage' : order.category;
+    if (!Object.hasOwn(orderCancellationResources, category)) {
+      throw new TradeRepublicProtocolError(`Unsupported order category: ${category}`);
+    }
+    const type = orderCancellationResources[category];
     const timeoutMs = options.timeoutMs ?? 15_000;
-    const subscription = this.raw.subscribeResource(
-      { type: 'cancelOrder', orderId: id },
-      { operation: 'mutation' },
-    );
+    const subscription = this.raw.subscribeResource({ type, orderId: id });
     const iterator = subscription[Symbol.asyncIterator]();
     const updates: OrderMutationUpdate[] = [];
     const deadline = Date.now() + timeoutMs;
@@ -764,7 +767,7 @@ export class OrdersApi {
         const result = await nextOrderUpdate(iterator, remaining);
         if (result.done || ('timedOut' in result && result.timedOut)) break;
         const raw = this.validateRaw('orders.cancel', result.value);
-        throwResourceErrors(raw, 'cancelOrder');
+        throwResourceErrors(raw, type);
         const update = normalizeOrderMutationUpdate(raw);
         updates.push(update);
         const { status } = update;
@@ -780,7 +783,7 @@ export class OrdersApi {
           };
         }
       }
-      throw mapperTimeoutError('cancelOrder', subscription.deliveryState);
+      throw mapperTimeoutError(type, subscription.deliveryState);
     } catch (error) {
       if (!(error instanceof MapperRequestError) || error.deliveryState !== 'sent') throw error;
       return {
@@ -1169,8 +1172,7 @@ export class PortfolioApi {
 
   async current(options: { timeoutMs?: number } = {}): Promise<Portfolio> {
     const secAccNo = await this.resolveSecuritiesAccountNumber();
-    const raw = await validated(this.validateRaw, 'portfolio.current', this.raw.query({ type: 'compactPortfolioByTypeV2', secAccNo }, pickTimeoutOptions(options)));
-    return normalizePortfolio(raw);
+    return this.positionsForAccount(secAccNo, options);
   }
 
   async cash(): Promise<CashSummary> {
@@ -1179,6 +1181,15 @@ export class PortfolioApi {
 
   async markToMarketValue(): Promise<CashSummary> {
     return normalizeCash(await validated(this.validateRaw, 'portfolio.markToMarketValue', this.raw.query({ type: 'portfolioStatus' })));
+  }
+
+  async status(secAccNo?: string, options: { timeoutMs?: number } = {}): Promise<PortfolioStatus> {
+    const accountNumber = secAccNo === undefined
+      ? await this.resolveSecuritiesAccountNumber()
+      : requiredString(secAccNo, 'secAccNo');
+    return validated(this.validateRaw, 'portfolio.status', this.raw.queryProtobufResource<PortfolioStatus>(
+      'portfolioStatusV2', { accountNumber }, pickTimeoutOptions(options),
+    ));
   }
 
   async savingsPlans(secAccNo?: string): Promise<SavingsPlan[]> {

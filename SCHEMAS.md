@@ -1,6 +1,6 @@
 # Trade Republic API Schemas
 
-Generated from `src/schemas/registry.ts`. These schemas validate raw Trade Republic responses before SDK normalization.
+Generated from `src/schemas/registry.ts`. Entries describe responses at the SDK validation point. Protobuf entries may already have been decoded and mapped to SDK fields.
 
 | Name | Risk | Transport | Request | Variants |
 | --- | --- | --- | --- | --- |
@@ -20,11 +20,12 @@ Generated from `src/schemas/registry.ts`. These schemas validate raw Trade Repub
 | `orders.orderUpdates` | `read` | `websocket` | `orderUpdates` |  |
 | `orders.fees` | `read` | `websocket` | `orderFeesV2` |  |
 | `orders.submit` | `highRiskMutation` | `websocket` | `simpleCreateOrder` | received, waiting, confirmationNeeded, succeeded, failed: exchangeClosed with clientProcessId (observed live), failed: exchangeClosed with userId (observed live), failed: cashMissing, failed: currentQuoteMissing, failed: instrumentSuspended, failed: internalError, failed: invalidSecurityDerivative, failed: invalidSecurityNonDerivative, failed: limitDenied, failed: maxQuantityExceeded, failed: noRefPriceAvailable, failed: noRouteToMarket, failed: orderAlreadyDeleted, failed: orderAlreadyExists, failed: orderNotFound (observed live cancellation), failed: orderRejectedAtExchange, failed: portfolioInactive, failed: quoteMissing, failed: savingsplanSharesMissingToday, failed: sharesMissing, failed: shortPositionNotAllowed, failed: timeoutError, failed: unknownInstrument |
-| `orders.cancel` | `highRiskMutation` | `websocket` | `cancelOrder` | received, waiting, confirmationNeeded, succeeded, failed: exchangeClosed with clientProcessId (observed live), failed: exchangeClosed with userId (observed live), failed: cashMissing, failed: currentQuoteMissing, failed: instrumentSuspended, failed: internalError, failed: invalidSecurityDerivative, failed: invalidSecurityNonDerivative, failed: limitDenied, failed: maxQuantityExceeded, failed: noRefPriceAvailable, failed: noRouteToMarket, failed: orderAlreadyDeleted, failed: orderAlreadyExists, failed: orderNotFound (observed live cancellation), failed: orderRejectedAtExchange, failed: portfolioInactive, failed: quoteMissing, failed: savingsplanSharesMissingToday, failed: sharesMissing, failed: shortPositionNotAllowed, failed: timeoutError, failed: unknownInstrument |
+| `orders.cancel` | `highRiskMutation` | `websocket` | `cancelOrder / cancelMutualFundOrder / cancelPrivateMarketsOrder` | received, waiting, confirmationNeeded, succeeded, failed: exchangeClosed with clientProcessId (observed live), failed: exchangeClosed with userId (observed live), failed: cashMissing, failed: currentQuoteMissing, failed: instrumentSuspended, failed: internalError, failed: invalidSecurityDerivative, failed: invalidSecurityNonDerivative, failed: limitDenied, failed: maxQuantityExceeded, failed: noRefPriceAvailable, failed: noRouteToMarket, failed: orderAlreadyDeleted, failed: orderAlreadyExists, failed: orderNotFound (observed live cancellation), failed: orderRejectedAtExchange, failed: portfolioInactive, failed: quoteMissing, failed: savingsplanSharesMissingToday, failed: sharesMissing, failed: shortPositionNotAllowed, failed: timeoutError, failed: unknownInstrument |
 | `orders.replace` | `highRiskMutation` | `websocket` | `cancelOrder -> simpleCreateOrder (non-atomic)` | succeeded, failed, outcomeUnknown, replacementNotSent, cancelFailed, cancelOutcomeUnknown |
 | `portfolio.current` | `read` | `websocket` | `compactPortfolioByTypeV2` |  |
 | `portfolio.cash` | `read` | `websocket` | `availableCash` |  |
-| `portfolio.markToMarketValue` | `read` | `websocket` | `portfolioStatus` |  |
+| `portfolio.markToMarketValue` | `read` | `websocket` | `portfolioStatus` | observed live: status and activity flags without monetary fields, SDK result: optional amount and currency, original response in raw |
+| `portfolio.status` | `read` | `websocket` | `portfolioStatusV2` | decoded protobuf mapped to three required booleans: hasInvested, firstCashReceived, firstPortfolioUsage |
 | `portfolio.savingsPlans` | `read` | `websocket` | `savingsPlans` |  |
 | `portfolio.privateMarketsPositions` | `read` | `websocket` | `privateMarketsPositions` |  |
 | `portfolio.portfolioChart` | `read` | `rest` | `GET /api-gateway/portfolio-chart/v2/chart` |  |
