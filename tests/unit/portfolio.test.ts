@@ -197,6 +197,31 @@ describe('portfolio namespace', () => {
     await assert.rejects(client.portfolio.status('0000000042', { timeoutMs: 100 }), /Unsupported topic/);
   });
 
+  it('preserves a legacy portfolio status response without monetary fields', async () => {
+    const status = {
+      status: 'ACTIVE',
+      hasInvested: true,
+      firstCashReceived: true,
+      firstPortfolioUsage: true,
+    };
+    const client = TradeRepublicClient.create({
+      rawSchemaValidation: 'throw',
+      websocketFactory: () => {
+        const socket = new FakeSocket((payload, id) => {
+          expect(payload.type).toBe('portfolioStatus');
+          socket.emit('message', `${id} portfolioStatus ${JSON.stringify(status)}`);
+        });
+        return socket;
+      },
+    });
+
+    await expect(client.portfolio.markToMarketValue()).resolves.toEqual({
+      amount: undefined,
+      currency: undefined,
+      raw: status,
+    });
+  });
+
   it('normalizes portfolio convenience queries and resolves explicit positions', async () => {
     const payloads: Array<Record<string, unknown>> = [];
     const client = TradeRepublicClient.create({

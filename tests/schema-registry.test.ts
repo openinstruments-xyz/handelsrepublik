@@ -208,9 +208,24 @@ describe('schema registry', () => {
     }
   });
 
+  it('requires all three decoded Portfolio Status V2 flags', () => {
+    const flags = { hasInvested: false, firstCashReceived: true, firstPortfolioUsage: false };
+    assert.deepEqual(validateRawResponse('portfolio.status', flags), flags);
+    assert.throws(
+      () => validateRawResponse('portfolio.status', { ...flags, firstCashReceived: undefined }),
+      TradeRepublicSchemaError,
+    );
+    assert.throws(
+      () => validateRawResponse('portfolio.status', { ...flags, firstPortfolioUsage: 'true' }),
+      TradeRepublicSchemaError,
+    );
+  });
+
   it('generates a catalog that includes transport and risk metadata', () => {
     const catalog = schemaCatalogMarkdown();
     assert.match(catalog, /`portfolio\.cash`/);
+    assert.match(catalog, /`portfolio\.status`[^\n]*hasInvested, firstCashReceived, firstPortfolioUsage/);
+    assert.match(catalog, /`portfolio\.markToMarketValue`[^\n]*without monetary fields/);
     assert.match(catalog, /`highRiskMutation`/);
     assert.doesNotMatch(catalog, /`blockedMutation`/);
     assert.match(catalog, /websocket/);

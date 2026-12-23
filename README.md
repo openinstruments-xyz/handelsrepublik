@@ -1056,6 +1056,18 @@ if (cancellation.status === 'outcomeUnknown') {
 For a known category and ID, pass `{ id, category: 'mutualFunds' }` or
 `{ id, category: 'privateMarkets' }`.
 
+The returned `OrderCancellation` includes the order ID, the observed broker
+updates, and the last raw response, if one arrived.
+
+| `status` | Meaning | Additional fields |
+| --- | --- | --- |
+| `succeeded` | The broker confirmed cancellation. | |
+| `failed` | The broker returned a definitive cancellation failure. | `error` describes the rejection. |
+| `outcomeUnknown` | The request was sent and the SDK could not determine the final outcome. | `outcomeReason`, `error`, and `connectionLoss` when available. |
+
+The dedicated mutual-fund and private-market cancellation routes were verified
+with mocked responses.
+
 Brokerage order replacement uses the mutation sequence observed in `flows(14)`:
 `cancelOrder`, followed by `simpleCreateOrder` after a definitive successful
 cancellation. It does not send the unobserved legacy `changeOrder` resource and
@@ -1195,10 +1207,6 @@ does not yet have a first-class SDK method.
 Methods that need a securities account number resolve it from the active session
 or account profile unless the method accepts and receives an explicit value.
 
-`tr.portfolio.status()` reads the activity flags `hasInvested`,
-`firstCashReceived`, and `firstPortfolioUsage` for the securities account.
-For a monetary valuation, use `tr.portfolio.markToMarketValue()`.
-
 The domain namespaces are the primary interface: they validate inputs and
 normalize results where the SDK has a stable model. `tr.web` retains named
 conveniences for observed private resources and returns the broker response
@@ -1273,7 +1281,7 @@ The observed watchlist backend currently supports reading the built-in default
 watchlist and adding or removing its items. The SDK deliberately does not expose
 custom-watchlist create, rename, clone, or delete methods.
 
-Normalized results keep their original private-API payload in `raw`:
+Many normalized results expose the broker payload in `raw`:
 
 ```ts
 const position = (await tr.portfolio.current()).positions[0];
@@ -1283,6 +1291,35 @@ console.log(position?.id, position?.value, position?.raw);
 Some account-specific or unstable methods intentionally return `unknown`; those
 values already are the untouched broker response. Where a normalized method has
 a corresponding `rawX` method, use `rawX` to bypass normalization explicitly.
+
+### Portfolio status responses
+
+`tr.portfolio.status()` queries `portfolioStatusV2` for the selected securities
+account. It returns a `PortfolioStatus` with three required booleans. Each is
+`true` when the corresponding timestamp is present in the protobuf response.
+
+| SDK field | Decoded protobuf field |
+| --- | --- |
+| `hasInvested` | `earliestInvestedAt` |
+| `firstCashReceived` | `earliestCashReceivedAt` |
+| `firstPortfolioUsage` | `earliestPortfolioUsageAt` |
+
+An absent timestamp produces `false`. For example, a response containing only
+`earliestCashReceivedAt` produces:
+
+```json
+{
+  "hasInvested": false,
+  "firstCashReceived": true,
+  "firstPortfolioUsage": false
+}
+```
+
+`tr.portfolio.markToMarketValue()` queries the older `portfolioStatus`
+resource and returns `CashSummary`. Its `amount` and `currency` fields are
+optional, and `raw` contains the broker response. A live response contained
+`status` and account activity flags without monetary fields. Consumers should
+handle an undefined amount and currency.
 
 ## Market data and streams
 
