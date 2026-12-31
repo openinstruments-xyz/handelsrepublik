@@ -2,8 +2,6 @@
 
 <sub>[Maintainer documentation](https://github.com/openinstruments-xyz/handelsrepublik/blob/main/docs/maintainers.md)</sub>
 
-# Don't use, it's still in heavy development and will contain bugs. 
-
 **GitHub Actions**
 
 | Workflow | Latest | Manual | Scheduled |
